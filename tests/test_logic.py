@@ -34,10 +34,44 @@ QP = [
 ]
 
 
+AI_PAGES = [
+    {"keys": [SITE + "widgets/"], "clicks": 20, "impressions": 2000, "ctr": 0.01},
+    {"keys": [SITE + "sizes/#chart"], "clicks": 6, "impressions": 500, "ctr": 0.012},
+    {"keys": [SITE + "sizes/"], "clicks": 4, "impressions": 500, "ctr": 0.008},
+]
+ALL_PAGES = [
+    row([SITE + "widgets/"], 300, 7000, 6.0),
+    row([SITE + "sizes/"], 100, 3000, 12.0),
+    row([SITE + "repair/"], 50, 1000, 9.0),
+]
+
+
 def fake_query(site_url, start, end, dimensions, filters=None, row_limit=1000, **kw):
-    calls.append({"start": start, "end": end, "dims": dimensions, "filters": filters})
+    calls.append(
+        {
+            "start": start,
+            "end": end,
+            "dims": dimensions,
+            "filters": filters,
+            "scope": kw.get("scope"),
+        }
+    )
     if dimensions == ["query", "page"]:
         return QP
+    if kw.get("scope") == "generativeAi":
+        if dimensions == ["page"]:
+            return AI_PAGES
+        clicks = 30 if start >= "2026-12-04" else 20
+        return [{"clicks": clicks, "impressions": 3000, "ctr": clicks / 3000}]
+    if dimensions == ["page"]:
+        return ALL_PAGES
+    if dimensions == ["brandedClassification"]:
+        if site_url.endswith("small.example/"):
+            return []
+        return [
+            row(["NON_BRANDED"], 380, 10400, 10.4),
+            row(["BRANDED"], 70, 600, 1.2),
+        ]
     ops = [f["operator"] for f in (filters or []) if f["dimension"] == "query"]
     if "includingRegex" in ops:
         return [row([], 100, 1000, 1.5)]
@@ -47,6 +81,7 @@ def fake_query(site_url, start, end, dimensions, filters=None, row_limit=1000, *
 
 
 S._query = fake_query
+S._find_account = lambda site_url, account=None: "you@example.com"
 fails = 0
 
 
@@ -168,6 +203,94 @@ try:
     check("empty brand_terms rejected", False)
 except ValueError:
     check("empty brand_terms rejected", True)
+
+# brand_split with Google's own classification (no brand_terms)
+calls.clear()
+r = J(S.brand_split, end_date="2026-12-10", days=7)
+c = r["current"]
+check(
+    "no terms uses Google's classification",
+    r["method"] == "google" and r["brand_regex"] is None,
+)
+check(
+    "brand and non-brand come from brandedClassification rows",
+    (c["brand"]["clicks"], c["non_brand"]["clicks"], c["all"]["clicks"])
+    == (70, 380, 450),
+    str(c),
+)
+check(
+    "nothing hidden", c["hidden"] == {"clicks": 0, "impressions": 0}, str(c["hidden"])
+)
+check(
+    "four API calls, two grouped by brandedClassification",
+    len(calls) == 4 and sum(x["dims"] == ["brandedClassification"] for x in calls) == 2,
+    str([x["dims"] for x in calls]),
+)
+try:
+    S.brand_split(site_url="https://small.example/")
+    check("property without classification is explained", False)
+except ValueError as e:
+    check("property without classification is explained", "brand_terms" in str(e))
+
+# ai_traffic
+calls.clear()
+r = J(S.ai_traffic, end_date="2026-12-10", days=7)
+c, p = r["current"], r["previous"]
+check(
+    "ai_traffic periods are back to back",
+    (c["start"], c["end"], p["start"], p["end"])
+    == ("2026-12-04", "2026-12-10", "2026-11-27", "2026-12-03"),
+)
+check(
+    "six API calls, three with the generativeAi scope",
+    len(calls) == 6 and sum(x["scope"] == "generativeAi" for x in calls) == 3,
+    str([(x["dims"], x["scope"]) for x in calls]),
+)
+check(
+    "AI share of clicks and impressions",
+    (
+        r["ai_share_of_clicks"],
+        r["ai_share_of_impressions"],
+        r["previous_ai_share_of_clicks"],
+    )
+    == (round(30 / 450, 4), round(3000 / 11000, 4), round(20 / 450, 4)),
+    str((r["ai_share_of_clicks"], r["ai_share_of_impressions"])),
+)
+check("no position in AI data", "position" not in json.dumps(r))
+pages = [
+    (x["page"].split("/", 3)[3], x["ai_clicks"], x["ai_impressions"], x["all_clicks"])
+    for x in r["pages"]
+]
+check(
+    "pages ranked by AI clicks, fragments folded, all-search clicks alongside",
+    pages == [("widgets/", 20, 2000, 300), ("sizes/", 10, 1000, 100)],
+    str(pages),
+)
+check(
+    "page count",
+    r["pages_with_ai_impressions"] == 2 and not r["previous_period_partial"],
+)
+md = S.ai_traffic(site_url=SITE, end_date="2026-12-10", days=7, top_n=1)
+check(
+    "ai_traffic markdown",
+    "AI features are 6.7% of clicks" in md and md.count("\n| https") == 1,
+    md[-200:],
+)
+r = J(S.ai_traffic, end_date="2026-06-10")
+check("previous period before the data start is flagged", r["previous_period_partial"])
+for bad in ({"search_type": "image"}, {"end_date": "2026-05-01"}):
+    try:
+        S.ai_traffic(site_url=SITE, **bad)
+        check(f"ai_traffic rejects {bad}", False)
+    except ValueError:
+        check(f"ai_traffic rejects {bad}", True)
+J(
+    S.search_analytics,
+    start_date="2026-12-01",
+    end_date="2026-12-10",
+    scope="generativeAi",
+)
+check("search_analytics passes scope through", calls[-1]["scope"] == "generativeAi")
 
 print("\nALL PASS" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

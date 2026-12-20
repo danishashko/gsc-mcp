@@ -16,7 +16,17 @@ import gsc_common as g
 mcp = FastMCP("gsc")
 _owner_cache: dict[str, str] = {}
 _PERM_RANK = {"siteOwner": 0, "siteFullUser": 1, "siteRestrictedUser": 2}
-SEARCH_TYPES = ("web", "image", "video", "news", "discover", "googleNews")
+SEARCH_TYPES = (
+    "web",
+    "image",
+    "video",
+    "news",
+    "discover",
+    "googleNews",
+    "webMultimodal",
+)
+SCOPES = ("generativeAi",)  # AI Overviews and AI Mode only; data starts 2026-05-18
+AI_DATA_START = date(2026, 5, 18)
 DATA_STATES = ("final", "all", "hourly_all")
 API_PAGE = 25000  # Search Analytics max rows per request
 # A Google OAuth app in Testing mode issues refresh tokens that die after 7 days.
@@ -85,7 +95,10 @@ def _query(
     data_state="final",
     aggregation_type="auto",
     account=None,
+    scope=None,
 ):
+    if scope and scope not in SCOPES:
+        raise ValueError(f"scope must be one of {SCOPES} or omitted")
     if search_type not in SEARCH_TYPES:
         raise ValueError(f"search_type must be one of {SEARCH_TYPES}")
     if data_state not in DATA_STATES:
@@ -105,6 +118,8 @@ def _query(
             "dataState": data_state,
             "aggregationType": aggregation_type,
         }
+        if scope:
+            body["scope"] = scope
         if dimensions:
             body["dimensions"] = dimensions
         if filters:
@@ -265,13 +280,15 @@ def search_analytics(
     aggregation_type: str = "auto",
     compare_start: str | None = None,
     compare_end: str | None = None,
+    scope: str | None = None,
     account: str | None = None,
     response_format: str = "markdown",
 ) -> str:
     """Query Search Analytics (dates YYYY-MM-DD).
-    dimensions: query, page, country, device, date, searchAppearance, hour (hour needs data_state='hourly_all').
+    dimensions: query, page, country, device, date, searchAppearance, brandedClassification, hour (hour needs data_state='hourly_all').
     filters: [{"dimension":"page","operator":"contains|equals|notContains|notEquals|includingRegex|excludingRegex","expression":"/blog"}] (AND-ed).
-    search_type: web | image | video | news | discover | googleNews.
+    search_type: web | image | video | news | discover | googleNews | webMultimodal (Lens, Circle to Search).
+    scope: "generativeAi" limits the numbers to AI Overviews and AI Mode (no position, no query dimension, data from 2026-05-18).
     data_state: final (default) | all (includes fresh, not-yet-final last 1-2 days) | hourly_all.
     aggregation_type: auto | byPage | byProperty.
     row_limit: up to 100000 (paged in 25k chunks).
@@ -284,6 +301,7 @@ def search_analytics(
         data_state=data_state,
         aggregation_type=aggregation_type,
         account=account,
+        scope=scope,
     )
     rows = _query(site_url, start_date, end_date, dims, filters, row_limit, **kw)
     result = {
@@ -292,7 +310,7 @@ def search_analytics(
         "rows": rows,
     }
     md = (
-        f"### {site_url} {start_date}..{end_date} ({search_type}, {len(rows)} rows)\n"
+        f"### {site_url} {start_date}..{end_date} ({search_type}{', ' + scope if scope else ''}, {len(rows)} rows)\n"
         + _table(rows, dims)
     )
     if compare_start and compare_end:
@@ -764,7 +782,7 @@ def cannibalization(
 @mcp.tool()
 def brand_split(
     site_url: str,
-    brand_terms: list[str],
+    brand_terms: list[str] | None = None,
     days: int = 28,
     end_date: str | None = None,
     page: str | None = None,
@@ -775,14 +793,17 @@ def brand_split(
     response_format: str = "markdown",
 ) -> str:
     """Brand vs non-brand search traffic for the last N days against the previous N days.
-    brand_terms: every spelling of the brand as people type it, e.g. ["acme", "acme corp", "akme"]
-    (matched anywhere in the query, case-insensitive).
-    Returns clicks, impressions, CTR and position for brand, non-brand and all queries. Google hides
-    rare queries, so brand + non-brand is less than the total: the gap is reported as `hidden`.
+    Leave brand_terms out to use Google's own brand classification (top-level properties with
+    enough volume, data from 2026-02-21). Pass brand_terms to decide yourself: every spelling of
+    the brand as people type it, e.g. ["acme", "acme corp", "akme"] (matched anywhere in the
+    query, case-insensitive).
+    Returns clicks, impressions, CTR and position for brand, non-brand and all queries. With
+    brand_terms, Google hides rare queries, so brand + non-brand is less than the total: the gap
+    is reported as `hidden`.
     page: full URL (equals) or substring (contains). country: ISO-3."""
     if search_type in ("discover", "googleNews"):
         raise ValueError(f"search_type={search_type} has no queries.")
-    rx = _term_regex(brand_terms)
+    rx = _term_regex(brand_terms) if brand_terms is not None else None
     start, end = _window(days, end_date, data_state)
     e0 = start - timedelta(days=1)
     s0 = e0 - timedelta(days=days - 1)
@@ -795,9 +816,33 @@ def brand_split(
         )
         return _totals(_query(site_url, _iso(s), _iso(e), [], f or None, **kw))
 
-    ops = (("brand", "includingRegex"), ("non_brand", "excludingRegex"), ("all", None))
-    cur = {name: seg(start, end, op) for name, op in ops}
-    prev = {name: seg(s0, e0, op) for name, op in ops}
+    def google_split(s, e):
+        rows = _query(
+            site_url, _iso(s), _iso(e), ["brandedClassification"], base or None, **kw
+        )
+        by = {r["keys"][0]: r for r in rows}
+        return {
+            "brand": _totals([by["BRANDED"]] if "BRANDED" in by else []),
+            "non_brand": _totals([by["NON_BRANDED"]] if "NON_BRANDED" in by else []),
+            "all": seg(s, e, None),
+            "_rows": len(rows),
+        }
+
+    if rx is None:
+        cur, prev = google_split(start, end), google_split(s0, e0)
+        if not cur.pop("_rows") + prev.pop("_rows"):
+            raise ValueError(
+                "Google has no brand classification for this property (it needs a top-level "
+                "property with enough query volume). Pass brand_terms instead."
+            )
+    else:
+        ops = (
+            ("brand", "includingRegex"),
+            ("non_brand", "excludingRegex"),
+            ("all", None),
+        )
+        cur = {name: seg(start, end, op) for name, op in ops}
+        prev = {name: seg(s0, e0, op) for name, op in ops}
     for d in (cur, prev):
         d["hidden"] = {
             k: max(0, d["all"][k] - d["brand"][k] - d["non_brand"][k])
@@ -806,6 +851,7 @@ def brand_split(
     known = cur["brand"]["clicks"] + cur["non_brand"]["clicks"]
     data = {
         "site_url": site_url,
+        "method": "terms" if rx else "google",
         "brand_regex": rx,
         "current": {"start": _iso(start), "end": _iso(end), **cur},
         "previous": {"start": _iso(s0), "end": _iso(e0), **prev},
@@ -815,7 +861,7 @@ def brand_split(
     }
     pct = lambda x, y: f"{(x - y) / y * 100:+.0f}%" if y else "n/a"
     md = [
-        f"## {site_url} brand vs non-brand: {_iso(start)}..{_iso(end)} vs {_iso(s0)}..{_iso(e0)}",
+        f"## {site_url} brand vs non-brand ({'your terms' if rx else 'Google classification'}): {_iso(start)}..{_iso(end)} vs {_iso(s0)}..{_iso(e0)}",
         "| segment | clicks | prev | change | impr | prev | ctr | pos |",
         "|---|---|---|---|---|---|---|---|",
     ]
@@ -831,6 +877,119 @@ def brand_split(
         md.append(
             f"\nBrand is {cur['brand']['clicks'] / known * 100:.0f}% of clicks from visible queries."
         )
+    return _fmt(data, response_format, "\n".join(md))
+
+
+@mcp.tool()
+def ai_traffic(
+    site_url: str,
+    days: int = 28,
+    end_date: str | None = None,
+    page: str | None = None,
+    country: str | None = None,
+    top_n: int = 15,
+    search_type: str = "web",
+    data_state: str = "final",
+    account: str | None = None,
+    response_format: str = "markdown",
+) -> str:
+    """How much Google Search traffic comes from generative AI features (AI Overviews and AI Mode):
+    clicks, impressions and CTR from AI features against all search for the last N days and the
+    previous N days, the AI share of each, and the pages that get the AI clicks.
+    Google reports no average position and no queries for AI features, and the data starts on
+    2026-05-18. search_type: web | webMultimodal | discover.
+    page: full URL (equals) or substring (contains). country: ISO-3."""
+    if search_type not in ("web", "webMultimodal", "discover"):
+        raise ValueError(
+            "AI feature data exists for web, webMultimodal and discover only."
+        )
+    start, end = _window(days, end_date, data_state)
+    if end < AI_DATA_START:
+        raise ValueError(f"AI feature data starts on {_iso(AI_DATA_START)}.")
+    e0 = start - timedelta(days=1)
+    s0 = e0 - timedelta(days=days - 1)
+    f = _filters(page=page, country=country)
+    kw = dict(search_type=search_type, data_state=data_state, account=account)
+
+    def totals(s, e, scope):
+        t = _totals(_query(site_url, _iso(s), _iso(e), [], f, scope=scope, **kw))
+        return {k: t[k] for k in ("clicks", "impressions", "ctr")}
+
+    cur = {"ai": totals(start, end, "generativeAi"), "all": totals(start, end, None)}
+    prev = {"ai": totals(s0, e0, "generativeAi"), "all": totals(s0, e0, None)}
+
+    def by_page(scope):
+        out: dict[str, dict] = {}
+        for r in _query(
+            site_url, _iso(start), _iso(end), ["page"], f, API_PAGE, scope=scope, **kw
+        ):
+            m = out.setdefault(
+                r["keys"][0].split("#")[0], {"clicks": 0, "impressions": 0}
+            )
+            m["clicks"] += r["clicks"]
+            m["impressions"] += r["impressions"]
+        return out
+
+    ai_pages, all_pages = by_page("generativeAi"), by_page(None)
+    ranked = sorted(
+        ai_pages.items(), key=lambda kv: (-kv[1]["clicks"], -kv[1]["impressions"])
+    )
+    rows = []
+    for url, a in ranked[: max(1, top_n)]:
+        t = all_pages.get(url, {"clicks": 0, "impressions": 0})
+        rows.append(
+            {
+                "page": url,
+                "ai_clicks": int(a["clicks"]),
+                "ai_impressions": int(a["impressions"]),
+                "all_clicks": int(t["clicks"]),
+                "all_impressions": int(t["impressions"]),
+            }
+        )
+    share = lambda d, k: round(d["ai"][k] / d["all"][k], 4) if d["all"][k] else None
+    data = {
+        "site_url": site_url,
+        "current": {"start": _iso(start), "end": _iso(end), **cur},
+        "previous": {"start": _iso(s0), "end": _iso(e0), **prev},
+        "ai_share_of_clicks": share(cur, "clicks"),
+        "ai_share_of_impressions": share(cur, "impressions"),
+        "previous_ai_share_of_clicks": share(prev, "clicks"),
+        "previous_period_partial": s0 < AI_DATA_START,
+        "pages_with_ai_impressions": len(ai_pages),
+        "pages": rows,
+    }
+    pct = lambda x, y: f"{(x - y) / y * 100:+.0f}%" if y else "n/a"
+    sh = lambda v: f"{v * 100:.1f}%" if v is not None else "n/a"
+    md = [
+        f"## {site_url} AI Overviews and AI Mode: {_iso(start)}..{_iso(end)} vs {_iso(s0)}..{_iso(e0)} ({search_type})",
+        "| segment | clicks | prev | change | impr | prev | change | ctr |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for name, label in (("ai", "AI features"), ("all", "all search")):
+        c, p = cur[name], prev[name]
+        md.append(
+            f"| {label} | {int(c['clicks'])} | {int(p['clicks'])} | {pct(c['clicks'], p['clicks'])} "
+            f"| {int(c['impressions'])} | {int(p['impressions'])} | {pct(c['impressions'], p['impressions'])} "
+            f"| {c['ctr'] * 100:.2f}% |"
+        )
+    md.append(
+        f"\nAI features are {sh(data['ai_share_of_clicks'])} of clicks and "
+        f"{sh(data['ai_share_of_impressions'])} of impressions "
+        f"(previous period: {sh(data['previous_ai_share_of_clicks'])} of clicks)."
+    )
+    if data["previous_period_partial"]:
+        md.append(
+            f"The previous period starts before {_iso(AI_DATA_START)}, when this data begins."
+        )
+    md += [
+        f"\n### Pages by AI clicks ({len(ai_pages)} pages had AI impressions, showing {len(rows)})",
+        "| page | AI clicks | AI impr | all clicks | all impr |",
+        "|---|---|---|---|---|",
+    ]
+    md += [
+        f"| {unquote(r['page'])} | {r['ai_clicks']} | {r['ai_impressions']} | {r['all_clicks']} | {r['all_impressions']} |"
+        for r in rows
+    ] or ["| none | | | | |"]
     return _fmt(data, response_format, "\n".join(md))
 
 

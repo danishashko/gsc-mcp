@@ -4,7 +4,7 @@ A Google Search Console MCP server. It gives Claude, Cursor or any MCP client re
 
 It is three small Python files that you can read in one sitting and change to fit how you work.
 
-- 13 tools, all read-only (the `webmasters.readonly` scope)
+- 14 tools, all read-only (the `webmasters.readonly` scope)
 - Several Google accounts at once: a property is found under whichever account can see it
 - Runs on your machine over stdio. Your data goes from Google to your MCP client and nowhere else
 - Markdown tables by default, raw JSON with `response_format="json"`
@@ -19,7 +19,8 @@ The tools are shaped around the questions people ask about a site. Some wrap the
 | `detect_change` | When did it start? Daily series plus the date of the biggest level shift |
 | `striking_distance` | Which queries sit just below the top results, and on which page? |
 | `cannibalization` | Which queries are split between two or more of my pages? |
-| `brand_split` | How much of my traffic is brand, how much is non-brand, and how did each move? |
+| `ai_traffic` | How much of my Google traffic comes from AI Overviews and AI Mode, how did it move, and which pages get it? |
+| `brand_split` | How much of my traffic is brand, how much is non-brand, and how did each move? Uses Google's own brand classification, or your list of brand spellings |
 | `search_analytics` | Anything else: any dimensions, regex filters, up to 100,000 rows, optional second period |
 | `inspect_url` | Is this URL indexed? Which canonical did Google pick? When was it last crawled? |
 | `inspect_urls` | The same for a list of URLs or a whole sitemap, with a summary of every URL that is not indexed |
@@ -91,17 +92,19 @@ Claude Desktop, Cursor and other clients that read a JSON config:
 - "When did clicks to /pricing/ start falling?"
 - "Show me queries where we rank between 5 and 20 with at least 200 impressions, without our brand name."
 - "Which queries have two of our pages competing?"
+- "How much of our Google traffic came from AI Overviews and AI Mode in the last 28 days? Which pages?"
 - "Split the last 90 days into brand and non-brand. Our brand is spelled acme and akme."
 - "Check every URL in our sitemap and list the ones Google has not indexed."
 
 ## Parameters that change the answer
 
 - **`data_state`**: `final` (default) stops 2 to 3 days ago. `all` includes the newest days, which is what the Search Console interface shows. `hourly_all` with the `hour` dimension gives the last few days by hour.
-- **`search_type`**: `web` (default), `image`, `video`, `news`, `discover`, `googleNews`. Discover has no queries and no position.
+- **`search_type`**: `web` (default), `image`, `video`, `news`, `discover`, `googleNews`, `webMultimodal` (Google Lens, Circle to Search, image uploads). Discover has no queries and no position.
+- **`scope`** on `search_analytics`: `generativeAi` limits the numbers to AI Overviews and AI Mode. Google returns no position and no queries for it, and the data starts on 18 May 2026. `ai_traffic` uses it for you.
 - **`aggregation_type`**: `auto` matches the property totals in the interface. `byPage` counts a click once per page and gives higher numbers. Keep one setting within a comparison.
 - **`end_date`**: pin it when your numbers have to match a window someone else reported.
 - **`account`**: force a specific connected account. By default the account with the highest permission on the property is used.
-- A breakdown by query or page adds up to less than the site total, because Google leaves rare queries out. Use `compare_periods` or a query without dimensions for totals. `brand_split` reports that gap as `hidden`.
+- A breakdown by query or page adds up to less than the site total, because Google leaves rare queries out. Use `compare_periods` or a query without dimensions for totals. `brand_split` reports that gap as `hidden` when you pass your own brand terms. With Google's classification every click is counted on one side or the other, but it only exists for top-level properties with enough volume.
 
 ## What the API does not expose
 

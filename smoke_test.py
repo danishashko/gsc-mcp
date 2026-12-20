@@ -11,7 +11,7 @@ from pathlib import Path
 
 EXPECTED = {
     "list_accounts", "auth_status", "list_properties", "search_analytics", "compare_periods",
-    "detect_change", "striking_distance", "cannibalization", "brand_split", "inspect_url",
+    "detect_change", "striking_distance", "cannibalization", "brand_split", "ai_traffic", "inspect_url",
     "inspect_urls", "list_sitemaps", "get_sitemap",
 }  # fmt: skip
 p = subprocess.Popen(
@@ -92,6 +92,7 @@ if site:
         ("striking_distance", {"site_url": site, "top_n": 5}),
         ("cannibalization", {"site_url": site, "top_n": 5}),
         ("brand_split", {"site_url": site, "brand_terms": [brand]}),
+        ("ai_traffic", {"site_url": site, "top_n": 5}),
         ("inspect_url", {"site_url": site, "url": home}),
         ("list_sitemaps", {"site_url": site}),
     ]:  # fmt: skip

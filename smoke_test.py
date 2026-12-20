@@ -4,6 +4,7 @@ Run: python smoke_test.py            (protocol only, no Google account needed)
 
 import json
 import os
+import re
 from datetime import date, timedelta
 import subprocess
 import sys
@@ -58,6 +59,7 @@ def call(name, args, expect_err=False):
         is_err == expect_err and bool(text),
         text[:160].replace("\n", " "),
     )
+    return text
 
 
 init = rpc(
@@ -96,7 +98,15 @@ if site:
         ("inspect_url", {"site_url": site, "url": home}),
         ("list_sitemaps", {"site_url": site}),
     ]:  # fmt: skip
-        call(name, args)
+        out = call(name, args)
+    call("inspect_urls", {"site_url": site, "urls": [home]})
+    sitemap = re.search(
+        r"https?://[^\s|)\]]+", out
+    )  # first sitemap that list_sitemaps printed
+    if sitemap:
+        call("get_sitemap", {"site_url": site, "sitemap_url": sitemap.group(0)})
+    else:
+        print("SKIP get_sitemap (the property has no submitted sitemap)")
 p.kill()
 print("\nALL PASS" if not fails else f"\n{fails} FAILED")
 sys.exit(1 if fails else 0)

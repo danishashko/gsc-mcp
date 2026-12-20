@@ -49,8 +49,8 @@ This is a one-time step in the [Google Cloud console](https://console.cloud.goog
 
 1. Create a project.
 2. Enable the **Google Search Console API** for it.
-3. Open **Google Auth Platform** and fill in the app name and your email. Choose **External** as the audience.
-4. Under **Clients**, create an OAuth client of type **Desktop app** and download its JSON file.
+3. Open **Google Auth Platform**. Under **Branding**, fill in the app name, your support email, a home page URL and a privacy policy URL (the console keeps the publish button in step 6 disabled without all four). Under **Audience**, choose **External**.
+4. Under **Clients**, press **Create client**, choose the application type **Desktop app** and download its JSON file.
 5. Save that file as `~/.config/gsc-mcp/client_secret.json` (on Windows: `C:\Users\<you>\.config\gsc-mcp\client_secret.json`).
 6. Under **Audience**, press **Publish app**.
 

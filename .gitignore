@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+client_secret*.json
+tokens/
+*_out.txt
+.env
+.ruff_cache/
+HANDOFF.md
+.claude/
+.omc/
